@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NYC Taxi Duration Predictor</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; }
+      .wrap { max-width: 980px; margin: 0 auto; padding: 24px; }
+      .card { border: 1px solid rgba(127,127,127,.25); border-radius: 12px; padding: 16px; background: rgba(127,127,127,.06); }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .row { display: flex; flex-direction: column; gap: 6px; }
+      label { font-size: 12px; opacity: .8; }
+      input { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(127,127,127,.35); background: transparent; }
+      button { padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.12); cursor: pointer; }
+      button:disabled { opacity: .6; cursor: not-allowed; }
+      .actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+      .muted { opacity: .75; font-size: 13px; }
+      pre { white-space: pre-wrap; word-break: break-word; padding: 12px; border-radius: 10px; border: 1px solid rgba(127,127,127,.25); background: rgba(127,127,127,.06); }
+      .ok { color: #0a7a28; }
+      .warn { color: #b45309; }
+      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+      a { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h2 style="margin: 0 0 12px 0;">NYC Taxi Trip Duration Predictor</h2>
+      <div class="muted" style="margin-bottom: 16px;">
+        Thin demo UI for the FastAPI service.
+        <a href="/docs" target="_blank" rel="noreferrer">/docs</a> ·
+        <a href="/metrics" target="_blank" rel="noreferrer">/metrics</a> ·
+        <a href="/health" target="_blank" rel="noreferrer">/health</a>
+      </div>
+
+      <div class="card">
+        <div class="grid">
+          <div class="row">
+            <label for="pickup_latitude">Pickup latitude</label>
+            <input id="pickup_latitude" type="number" step="0.000001" value="40.7679367" />
+          </div>
+          <div class="row">
+            <label for="pickup_longitude">Pickup longitude</label>
+            <input id="pickup_longitude" type="number" step="0.000001" value="-73.9821548" />
+          </div>
+          <div class="row">
+            <label for="dropoff_latitude">Dropoff latitude</label>
+            <input id="dropoff_latitude" type="number" step="0.000001" value="40.7656021" />
+          </div>
+          <div class="row">
+            <label for="dropoff_longitude">Dropoff longitude</label>
+            <input id="dropoff_longitude" type="number" step="0.000001" value="-73.9646301" />
+          </div>
+          <div class="row">
+            <label for="pickup_datetime">Pickup datetime</label>
+            <input id="pickup_datetime" type="datetime-local" />
+          </div>
+          <div class="row">
+            <label for="passenger_count">Passenger count</label>
+            <input id="passenger_count" type="number" min="0" max="9" step="1" value="1" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="predictBtn">Predict</button>
+          <button id="fillNowBtn" type="button">Use current time</button>
+          <span id="status" class="muted"></span>
+        </div>
+
+        <div style="margin-top: 14px;">
+          <div class="muted" style="margin-bottom: 6px;">Result</div>
+          <pre id="result">Click “Predict” to call POST /predict.</pre>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      function setNow() {
+        const d = new Date();
+        // datetime-local wants "YYYY-MM-DDTHH:mm"
+        const pad = (n) => String(n).padStart(2, "0");
+        const s = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        $("pickup_datetime").value = s;
+      }
+
+      function payload() {
+        // Convert datetime-local to ISO-ish string; backend accepts ISO without timezone.
+        const dtLocal = $("pickup_datetime").value;
+        const dt = dtLocal ? dtLocal : null;
+        return {
+          pickup_latitude: Number($("pickup_latitude").value),
+          pickup_longitude: Number($("pickup_longitude").value),
+          dropoff_latitude: Number($("dropoff_latitude").value),
+          dropoff_longitude: Number($("dropoff_longitude").value),
+          pickup_datetime: dt,
+          passenger_count: Number($("passenger_count").value),
+        };
+      }
+
+      async function predict() {
+        $("predictBtn").disabled = true;
+        $("status").textContent = "Calling /predict…";
+        $("result").textContent = "";
+        try {
+          const body = payload();
+          if (!body.pickup_datetime) {
+            $("result").textContent = "Please set pickup_datetime (click “Use current time”).";
+            return;
+          }
+          const t0 = performance.now();
+          const res = await fetch("/predict", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const t1 = performance.now();
+          const text = await res.text();
+          let json = null;
+          try { json = JSON.parse(text); } catch {}
+
+          const driftWarn = res.headers.get("X-Drift-Warning");
+          const driftReasons = res.headers.get("X-Drift-Reasons");
+          const meta = {
+            http_status: res.status,
+            latency_ms_client: Math.round((t1 - t0) * 10) / 10,
+            drift_warning: driftWarn,
+            drift_reasons: driftReasons,
+          };
+
+          if (!res.ok) {
+            $("result").textContent = JSON.stringify({ error: json ?? text, meta, request: body }, null, 2);
+            $("status").textContent = "Request failed.";
+            return;
+          }
+
+          $("result").textContent = JSON.stringify({ response: json, meta, request: body }, null, 2);
+          $("status").textContent = driftWarn === "true" ? "Predicted (drift warning)." : "Predicted.";
+          $("status").className = driftWarn === "true" ? "muted warn" : "muted ok";
+        } catch (e) {
+          $("result").textContent = String(e);
+          $("status").textContent = "Request error.";
+        } finally {
+          $("predictBtn").disabled = false;
+        }
+      }
+
+      $("predictBtn").addEventListener("click", predict);
+      $("fillNowBtn").addEventListener("click", () => { setNow(); $("status").textContent = "Time set."; });
+
+      setNow();
+    </script>
+  </body>
+</html>
+
